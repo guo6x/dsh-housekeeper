@@ -1,0 +1,12 @@
+{
+  "name": "dsh-housekeeper",
+  "description": "Toolchain inventory, cache cleanup, and machine rules editor for the DSH Web GUI.",
+  "version": "0.1.0",
+  "entry": {
+    "name": "dsh-housekeeper",
+    "inject": []
+  },
+  "client": {
+    "platform": "web"
+  }
+}

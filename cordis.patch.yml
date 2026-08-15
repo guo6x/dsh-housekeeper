@@ -1,0 +1,4 @@
+# dsh-housekeeper bundle layer: mount the environment housekeeper plugin.
+- insert:
+    - id: housekeeper
+      name: 'dsh-housekeeper'
