@@ -5,9 +5,11 @@
 Keep your agent's hands clean: **toolchain inventory, safe one-click cache cleanup, and machine rules (AGENTS.md) editing** — all inside the DSH Web GUI settings. Zero runtime dependencies, one command install.
 
 - 📋 **Toolchain inventory** — auto-detects node/pnpm/git/gh/ffmpeg/Edge/Chrome locations and versions
-- 🗑️ **One-click cache cleanup** — scans the `.tmp` and cache directories agents leave behind (size / file count / mtime), check and delete
+- 🗑️ **Honest cache cleanup** — scans the `.tmp` and cache directories agents leave behind: size / file count / mtime, 4000-file truncation markers, 30-day-untouched highlighting, click-to-expand content preview, check and delete
 - 🛡️ **Whitelist protection** — only project `.tmp` dirs and cache-root children are deletable; `..` escapes, symlink escapes, and system paths are rejected, with a realpath re-check before every delete
-- 📝 **Machine rules editor** — read/write `~/.dsh/AGENTS.md` (the global rules every agent session loads), live on save
+- 📝 **Machine rules editor with a safety net** — read/write `~/.dsh/AGENTS.md` (the global rules every agent session loads), **auto-backup of the previous version on every save**, one-click restore, live on save
+- 🌍 **Configurable** — scan roots default per platform (Windows: `D:\github` / `D:\environment\cache`), editable in the panel, overridable via env vars
+- 🤖 **Agent tools** — `housekeeper_report` (inventory + disk report) and `housekeeper_clean` (same whitelist, max 10 paths per call)
 
 ## Install
 

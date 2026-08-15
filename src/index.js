@@ -1,33 +1,74 @@
 /**
- * dsh-housekeeper host plugin.
+ * dsh-housekeeper host plugin v0.2.
  *
  * Environment housekeeper for DeepSeek Harness:
  *  - toolchain probe → inventory table
- *  - agent scratch/cache scan (sizes, mtimes)
- *  - SAFE one-click cleanup (strict whitelist, loopback-only)
- *  - machine rules file ($DSH_HOME/AGENTS.md) view/edit
- *
- * Safety model: deletion is only allowed for paths that satisfy an explicit
- * allow rule (root prefix + segment pattern) AND survive realpath confinement;
- * everything else is rejected. All routes are loopback-only.
+ *  - honest scratch/cache scan (sizes, mtimes, truncation markers)
+ *  - SAFE one-click cleanup (strict whitelist + realpath, loopback-only)
+ *  - machine rules file ($DSH_HOME/AGENTS.md) view/edit WITH automatic
+ *    .bak snapshot before every save and one-command restore
+ *  - directory content preview (only for cleanable paths)
+ *  - configurable scan roots (defaults per platform, env + config file)
+ *  - agent tools housekeeper_report / housekeeper_clean (same whitelist)
  */
 import { existsSync } from 'node:fs'
 import { readdir, realpath, rm, stat, lstat, readFile, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { join, resolve, sep } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 
 export const name = 'dsh-housekeeper'
-export const inject = ['webServer']
+export const inject = ['webServer', 'tools']
 
 const LOOPBACKS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const MAX_RULES_BYTES = 65536
 const MAX_WALK_FILES = 4000
 const MAX_LIST_ENTRIES = 200
+const MAX_CLEAN_PATHS = 10
+const MAX_PREVIEW_ENTRIES = 24
 
-export const DEFAULT_ROOTS = {
-  projects: 'D:\\github',
-  cache: 'D:\\environment\\cache',
+function dshHome() {
+  return process.env.DSH_HOME ?? join(homedir(), '.dsh')
+}
+
+export function configFilePath() {
+  return join(dshHome(), 'housekeeper.json')
+}
+
+/** Per-platform default roots; env overrides both. */
+export function defaultRoots() {
+  const env = process.env
+  if (process.platform === 'win32') {
+    return {
+      projects: env.DSH_HOUSEKEEPER_PROJECTS ?? 'D:\\github',
+      cache: env.DSH_HOUSEKEEPER_CACHE ?? 'D:\\environment\\cache',
+    }
+  }
+  return {
+    projects: env.DSH_HOUSEKEEPER_PROJECTS ?? join(homedir(), 'projects'),
+    cache: env.DSH_HOUSEKEEPER_CACHE ?? join(homedir(), '.cache', 'dsh'),
+  }
+}
+
+export async function loadConfig() {
+  const defaults = defaultRoots()
+  let fromFile = {}
+  try {
+    const parsed = JSON.parse(await readFile(configFilePath(), 'utf8'))
+    if (typeof parsed.projects === 'string' && parsed.projects.length > 0) fromFile.projects = parsed.projects
+    if (typeof parsed.cache === 'string' && parsed.cache.length > 0) fromFile.cache = parsed.cache
+  } catch {}
+  return { projects: fromFile.projects ?? defaults.projects, cache: fromFile.cache ?? defaults.cache }
+}
+
+export async function saveConfig(next) {
+  const current = await loadConfig()
+  const config = {
+    projects: typeof next?.projects === 'string' && next.projects.length > 0 ? next.projects : current.projects,
+    cache: typeof next?.cache === 'string' && next.cache.length > 0 ? next.cache : current.cache,
+  }
+  await writeFile(configFilePath(), JSON.stringify(config, null, 2) + '\n', 'utf8')
+  return config
 }
 
 export const TOOL_CANDIDATES = [
@@ -38,6 +79,8 @@ export const TOOL_CANDIDATES = [
     candidates: [
       'D:\\environment\\node\\node-v22.23.2-win-x64\\node.exe',
       'C:\\Program Files\\nodejs\\node.exe',
+      '/usr/bin/node',
+      '/opt/homebrew/bin/node',
     ],
   },
   {
@@ -57,6 +100,7 @@ export const TOOL_CANDIDATES = [
     candidates: [
       'D:\\environment\\Git\\cmd\\git.exe',
       'C:\\Program Files\\Git\\cmd\\git.exe',
+      '/usr/bin/git',
     ],
   },
   {
@@ -66,6 +110,7 @@ export const TOOL_CANDIDATES = [
     candidates: [
       'D:\\environment\\github-cli\\bin\\gh.exe',
       'C:\\Program Files\\GitHub CLI\\gh.exe',
+      '/usr/bin/gh',
     ],
   },
   {
@@ -75,6 +120,7 @@ export const TOOL_CANDIDATES = [
     candidates: [
       'D:\\environment\\ffmpeg\\ffmpeg.exe',
       'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      '/usr/bin/ffmpeg',
     ],
   },
   {
@@ -85,6 +131,7 @@ export const TOOL_CANDIDATES = [
       'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
       'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
       'D:\\environment\\edge\\msedge.exe',
+      '/usr/bin/microsoft-edge',
     ],
   },
   {
@@ -95,6 +142,8 @@ export const TOOL_CANDIDATES = [
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Users\\' + (process.env.USERNAME ?? '') + '\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+      '/usr/bin/google-chrome',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     ],
   },
 ]
@@ -114,31 +163,29 @@ function readVersion(path, versionArg) {
   try {
     const out = execFileSync(path, versionArg, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000, windowsHide: true })
     const text = out.toString('utf8').split(/\r?\n/)[0]?.trim()
-    return text && text.length > 0 && text.length < 120 ? text : null
+    return text && text.length > 0 && text.length < 160 ? text : null
   } catch {
     return null
   }
 }
 
-/** Probe the known toolchain. `options.withVersions=false` is pure-fs (sandbox-safe). */
 export function probeToolchain(options = {}) {
   const withVersions = options.withVersions ?? true
-  const results = []
-  for (const tool of TOOL_CANDIDATES) {
+  return TOOL_CANDIDATES.map(tool => {
     let path = tool.candidates.find(candidate => existsSync(candidate))
     if (path === undefined) path = findOnPath(tool.name)
     const entry = { name: tool.name, display: tool.display, path, version: null }
     if (path !== null && withVersions) entry.version = readVersion(path, tool.versionArg)
-    results.push(entry)
-  }
-  return results
+    return entry
+  })
 }
 
 async function dirSize(root) {
   let bytes = 0
   let files = 0
+  let truncated = false
   const pending = [root]
-  while (pending.length > 0 && files < MAX_WALK_FILES) {
+  while (pending.length > 0) {
     const dir = pending.pop()
     let entries
     try {
@@ -147,7 +194,10 @@ async function dirSize(root) {
       continue
     }
     for (const entry of entries) {
-      if (files >= MAX_WALK_FILES) break
+      if (files >= MAX_WALK_FILES) {
+        truncated = true
+        break
+      }
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
         pending.push(full)
@@ -158,26 +208,26 @@ async function dirSize(root) {
         } catch {}
       }
     }
+    if (truncated) break
   }
-  return { bytes, files }
+  return { bytes, files, truncated }
 }
 
-/**
- * Scan scratch/cache locations. Rules are data, not code:
- *  - projects: every direct child of `projects` root that has a `.tmp` dir
- *  - cache: every direct child of the `cache` root
- * Returns items sorted by bytes desc, capped at MAX_LIST_ENTRIES.
- */
-export async function scanCaches(roots = DEFAULT_ROOTS) {
+export async function scanCaches(roots) {
   const items = []
   const isDirectory = async path => {
-    try { return (await lstat(path)).isDirectory() && !(await lstat(path)).isSymbolicLink() } catch { return false }
+    try {
+      const info = await lstat(path)
+      return info.isDirectory() && !info.isSymbolicLink()
+    } catch {
+      return false
+    }
   }
   const push = async (path, source) => {
-    const { bytes, files } = await dirSize(path)
+    const size = await dirSize(path)
     let mtime = null
     try { mtime = (await stat(path)).mtimeMs } catch {}
-    items.push({ path, source, bytes, files, mtime })
+    items.push({ path, source, bytes: size.bytes, files: size.files, truncated: size.truncated, mtime })
   }
 
   try {
@@ -202,7 +252,6 @@ export async function scanCaches(roots = DEFAULT_ROOTS) {
   return items
 }
 
-/** Confine a path under an allowed root via realpath (anti-symlink escape). */
 async function confinedUnder(path, root) {
   const real = await realpath(path).catch(() => null)
   const realRoot = await realpath(root).catch(() => null)
@@ -210,22 +259,17 @@ async function confinedUnder(path, root) {
   return real === realRoot || real.startsWith(realRoot + sep)
 }
 
-/**
- * Deletion whitelist. A path is deletable only when:
- *  - `D:\github\<repo>\.tmp` itself or something under it (one segment depth of repo), or
- *  - directly under `D:\environment\cache\` (a child dir, not the cache root itself)
- */
-export async function isCleanable(path, roots = DEFAULT_ROOTS) {
+const escapeRe = string => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const sepRe = sep === '\\' ? '\\\\' : '/'
+
+export async function isCleanable(path, roots) {
   const normalized = resolve(path)
   const projects = resolve(roots.projects)
   const cache = resolve(roots.cache)
 
-  // project .tmp: D:\github\<repo>\.tmp(|\...)
-  const projectTmp = new RegExp(`^${projects.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${sep === '\\' ? '\\\\' : '/'}[^\\\\/]+\\\\?\\.tmp(?:${sep === '\\' ? '\\\\' : '/'}|$)`, 'i')
-  const projectTmpRoot = new RegExp(`^${projects.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${sep === '\\' ? '\\\\' : '/'}[^\\\\/]+\\\\?\\.tmp$`, 'i')
-
-  // cache children: D:\environment\cache\<something>
-  const cacheChild = new RegExp(`^${cache.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${sep === '\\' ? '\\\\' : '/'}[^\\\\/]+$`, 'i')
+  const projectTmpRoot = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+\\${sep === '\\' ? '\\' : ''}?\\.tmp$`, 'i')
+  const projectTmp = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+\\${sep === '\\' ? '\\' : ''}?\\.tmp(?:${sepRe}|$)`, 'i')
+  const cacheChild = new RegExp(`^${escapeRe(cache)}${sepRe}[^\\\\/]+$`, 'i')
 
   if (projectTmpRoot.test(normalized)) return true
   if (projectTmp.test(normalized)) return confinedUnder(normalized, projects)
@@ -233,11 +277,11 @@ export async function isCleanable(path, roots = DEFAULT_ROOTS) {
   return false
 }
 
-/** Clean the given paths; each is either removed or reported as rejected. */
-export async function cleanPaths(paths, roots = DEFAULT_ROOTS) {
+export async function cleanPaths(paths, roots) {
   const removed = []
   const rejected = []
-  for (const path of paths) {
+  const list = Array.isArray(paths) ? paths.slice(0, MAX_CLEAN_PATHS) : []
+  for (const path of list) {
     if (typeof path !== 'string' || path.length === 0) {
       rejected.push({ path: String(path), reason: 'invalid path' })
       continue
@@ -256,9 +300,72 @@ export async function cleanPaths(paths, roots = DEFAULT_ROOTS) {
   return { removed, rejected }
 }
 
-/** The single machine-rules file this plugin touches. */
+/** Preview the direct children of a cleanable directory. */
+export async function previewPath(path, roots, limit = MAX_PREVIEW_ENTRIES) {
+  if (!await isCleanable(path, roots)) {
+    return { ok: false, error: 'preview only allowed for cleanable paths' }
+  }
+  let entries
+  try {
+    entries = await readdir(path, { withFileTypes: true })
+  } catch (error) {
+    return { ok: false, error: String(error.message ?? error) }
+  }
+  const children = []
+  for (const entry of entries) {
+    const full = join(path, entry.name)
+    let size = 0
+    let mtime = null
+    try {
+      const info = await lstat(full)
+      if (info.isSymbolicLink()) continue
+      mtime = info.mtimeMs
+      if (info.isFile()) size = info.size
+      else if (info.isDirectory()) size = (await dirSize(full)).bytes
+    } catch {}
+    children.push({ name: entry.name, dir: entry.isDirectory(), size, mtime })
+  }
+  children.sort((a, b) => (b.dir - a.dir) || (b.size - a.size))
+  return { ok: true, path, entries: children.slice(0, limit), total: children.length }
+}
+
 export function rulesFilePath() {
-  return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'AGENTS.md')
+  return join(dshHome(), 'AGENTS.md')
+}
+
+function backupPath() {
+  return rulesFilePath() + '.bak'
+}
+
+async function readRulesFile(path) {
+  try {
+    return { content: await readFile(path, 'utf8'), mtime: (await stat(path)).mtimeMs }
+  } catch {
+    return { content: null, mtime: null }
+  }
+}
+
+/** Save rules content; the previous state lands in AGENTS.md.bak first. */
+export async function saveRules(content) {
+  if (typeof content !== 'string' || content.length > MAX_RULES_BYTES) {
+    throw new Error(`content must be a string up to ${MAX_RULES_BYTES} bytes`)
+  }
+  const path = rulesFilePath()
+  const current = await readRulesFile(path)
+  if (current.content !== null) await writeFile(backupPath(), current.content, 'utf8')
+  await writeFile(path, content, 'utf8')
+  return { path, backup: await readRulesFile(backupPath()) }
+}
+
+/** Restore the backup; the current state is kept as the new backup. */
+export async function restoreRules() {
+  const path = rulesFilePath()
+  const backup = await readRulesFile(backupPath())
+  if (backup.content === null) throw new Error('no backup available (never saved via the panel)')
+  const current = await readRulesFile(path)
+  if (current.content !== null) await writeFile(backupPath(), current.content, 'utf8')
+  await writeFile(path, backup.content, 'utf8')
+  return { path, backup: await readRulesFile(backupPath()) }
 }
 
 function sendJson(res, status, value) {
@@ -285,8 +392,11 @@ function readBody(req) {
   })
 }
 
+const textBlock = text => [{ type: 'text', text }]
+
 export function apply(ctx) {
   const webServer = ctx.webServer
+  const tools = ctx.tools
 
   ctx.effect(() => webServer.register({
     kind: 'prefix',
@@ -297,40 +407,46 @@ export function apply(ctx) {
         sendJson(res, 403, { error: 'loopback only' })
         return
       }
-      const suffix = new URL(req.url ?? '/', 'http://x').pathname.slice('/housekeeper'.length) || '/'
+      const url = new URL(req.url ?? '/', 'http://x')
+      const suffix = url.pathname.slice('/housekeeper'.length) || '/'
       try {
         if (req.method === 'GET' && suffix === '/state') {
-          const [inventory, caches] = await Promise.all([probeToolchain(), scanCaches()])
-          sendJson(res, 200, { inventory, caches, roots: DEFAULT_ROOTS })
+          const roots = await loadConfig()
+          const [inventory, caches] = await Promise.all([probeToolchain(), scanCaches(roots)])
+          sendJson(res, 200, { inventory, caches, roots })
         } else if (req.method === 'POST' && suffix === '/clean') {
           const body = JSON.parse(await readBody(req) || '{}')
           if (!Array.isArray(body.paths)) {
             sendJson(res, 400, { error: 'paths must be an array' })
             return
           }
-          sendJson(res, 200, await cleanPaths(body.paths))
+          sendJson(res, 200, await cleanPaths(body.paths, await loadConfig()))
+        } else if (req.method === 'GET' && suffix === '/preview') {
+          const path = url.searchParams.get('path')
+          if (typeof path !== 'string' || path.length === 0) {
+            sendJson(res, 400, { error: 'path query required' })
+            return
+          }
+          sendJson(res, 200, await previewPath(path, await loadConfig()))
         } else if (req.method === 'GET' && suffix === '/rules') {
-          const path = rulesFilePath()
-          let content = null
-          let mtime = null
-          try {
-            content = await readFile(path, 'utf8')
-            mtime = (await stat(path)).mtimeMs
-          } catch {}
-          sendJson(res, 200, { path, content, mtime })
+          const info = await readRulesFile(rulesFilePath())
+          const backup = await readRulesFile(backupPath())
+          sendJson(res, 200, {
+            path: rulesFilePath(),
+            content: info.content,
+            mtime: info.mtime,
+            backup: { exists: backup.content !== null, mtime: backup.mtime, bytes: backup.content?.length ?? 0 },
+          })
         } else if (req.method === 'POST' && suffix === '/rules') {
           const body = JSON.parse(await readBody(req) || '{}')
-          if (typeof body.content !== 'string') {
-            sendJson(res, 400, { error: 'content must be a string' })
-            return
-          }
-          if (body.content.length > MAX_RULES_BYTES) {
-            sendJson(res, 400, { error: `content too large (max ${MAX_RULES_BYTES} bytes)` })
-            return
-          }
-          const path = rulesFilePath()
-          await writeFile(path, body.content, 'utf8')
-          sendJson(res, 200, { ok: true, path })
+          sendJson(res, 200, await saveRules(body.content))
+        } else if (req.method === 'POST' && suffix === '/rules/restore') {
+          sendJson(res, 200, await restoreRules())
+        } else if (req.method === 'GET' && suffix === '/config') {
+          sendJson(res, 200, await loadConfig())
+        } else if (req.method === 'POST' && suffix === '/config') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          sendJson(res, 200, await saveConfig(body))
         } else {
           sendJson(res, 404, { error: 'no such endpoint' })
         }
@@ -339,4 +455,60 @@ export function apply(ctx) {
       }
     },
   }), 'dsh-housekeeper: web routes')
+
+  if (tools !== undefined) {
+    const define = (nameValue, description, parameters, execute, render) => ({
+      name: nameValue,
+      description,
+      parameters,
+      timeoutMs: 30000,
+      output: {
+        schema: { type: 'object' },
+        render(_args, value) {
+          const blocks = render(value)
+          return blocks.length > 0 ? blocks : textBlock(JSON.stringify(value))
+        },
+      },
+      async execute(args, exec) {
+        if (exec?.signal?.aborted) throw new Error('aborted')
+        return execute(args)
+      },
+    })
+    const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
+
+    const defs = [
+      define(
+        'housekeeper_report',
+        'Report this machine environment: detected toolchain (node/pnpm/git/gh/ffmpeg/browsers with versions) and agent scratch/cache directories with sizes and last-modified times. Use it to answer "what is installed" and "what is eating disk" questions.',
+        obj({}),
+        async () => {
+          const roots = await loadConfig()
+          const [inventory, caches] = await Promise.all([probeToolchain(), scanCaches(roots)])
+          return { roots, inventory, caches }
+        },
+        value => textBlock(
+          `toolchain: ${value.inventory.filter(tool => tool.path !== null).map(tool => `${tool.display} ${tool.version ?? ''}`.trim()).join(' | ')}\n`
+          + `scan roots: projects=${value.roots.projects} cache=${value.roots.cache}\n`
+          + `caches (${value.caches.length}):\n`
+          + value.caches.map(item => `- ${item.path} ${Math.round(item.bytes / 1024)}KB ${item.files}${item.truncated ? '+' : ''} files${item.mtime ? ` (${new Date(item.mtime).toISOString().slice(0, 10)})` : ''}`).join('\n'),
+        ),
+      ),
+      define(
+        'housekeeper_clean',
+        'Delete scratch/cache directories through the SAME whitelist as the GUI panel: only project .tmp dirs and cache-root children are deletable; everything else is rejected. Pass absolute paths. Returns what was removed and what was rejected with reasons.',
+        obj({
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Absolute directory paths to delete (max 10 per call).',
+          },
+        }, ['paths']),
+        async args => cleanPaths(args.paths, await loadConfig()),
+        value => textBlock(`removed ${value.removed.length}: ${value.removed.join(', ') || 'none'}\nrejected ${value.rejected.length}: ${value.rejected.map(item => `${item.path} (${item.reason})`).join('; ') || 'none'}`),
+      ),
+    ]
+    for (const def of defs) {
+      ctx.effect(() => tools.register(def), 'dsh-housekeeper: tool ' + def.name)
+    }
+  }
 }
