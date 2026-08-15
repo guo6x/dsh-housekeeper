@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 
 export const name = 'dsh-housekeeper'
-export const inject = []
+export const inject = ['slots']
 
 const sectionStyle = {
   background: 'rgba(255,255,255,0.05)',
@@ -123,7 +123,7 @@ function CachePanel({ state, refresh }) {
           React.createElement('td', { style: { ...cellStyle, width: 70 } }, `${item.files} 文件`),
           React.createElement('td', { style: { ...cellStyle, width: 110 }, title: item.source }, item.source === 'cache' ? '跨项目缓存' : '项目临时'),
         ))))
-    ),
+    ,
     React.createElement('div', { style: { marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 } },
       React.createElement('button', {
         style: dangerBtnStyle,
