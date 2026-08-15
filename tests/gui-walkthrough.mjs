@@ -68,6 +68,10 @@ try {
   check('panel shows AGENTS.md editor', body.includes('机器规则'))
   check('panel lists hone-cargo-target cache', body.includes('hone-cargo-target'))
   check('panel lists ffmpeg tool', body.includes('FFmpeg'))
+  check('v0.2: 扫描根目录 section', body.includes('扫描根目录'))
+  check('v0.2: restore button', body.includes('恢复备份'))
+  check('v0.2: auto-backup label', body.includes('保存（自动备份）'))
+  check('v0.2: truncation/age legend', body.includes('点行展开预览'))
 
   const shot = await gui.captureShot()
   writeFileSync(join(OUT, 'housekeeper-panel.png'), shot)
