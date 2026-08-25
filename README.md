@@ -14,12 +14,25 @@ Keep your agent's hands clean: **toolchain inventory, two-step cache cleanup, an
 ## Install
 
 ```sh
-dsh plugin --profile web add dsh-housekeeper
+# Install from GitHub — this is the supported release channel.
+dsh plugin --profile web add github:guo6x/dsh-housekeeper
+
+# From a local checkout while developing the plugin:
+# dsh plugin --profile web add .
 ```
 
 Restart `dsh web`, then **Settings → Plugins → 环境管家**.
 
 Requirements: DSH web profile, Node ≥ 22.
+
+## See it work in 60 seconds
+
+1. Open **Settings → Plugins → 环境管家**.
+2. Inspect the detected toolchain and cache candidates; click a row to preview its contents.
+3. Select only the scratch directories you recognize, then choose **Generate cleanup plan**. Nothing is deleted yet.
+4. Read the approved and rejected paths, then use the one-time confirmation button if the plan is correct.
+
+The same reviewed flow is available to an agent: ask for a `housekeeper_report`, review the `housekeeper_plan`, and only then allow the returned token to reach `housekeeper_clean`.
 
 ## Security model
 
@@ -47,8 +60,7 @@ GUI settings ──fetch──▶ /housekeeper/state|clean/plan→clean|rules (l
 
 ```sh
 pnpm install
-node build.mjs         # esbuild → lib/index.js (host ESM) + lib/client.js (ModuleLoader bundle)
-node tests/core.mjs    # whitelist/plan-clean/rules/config sandbox tests, no real environment needed
+pnpm test              # build, safety regression suite, and release-package check
 ```
 
 MIT licensed. Issues and ideas welcome.

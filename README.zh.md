@@ -14,12 +14,25 @@
 ## 安装
 
 ```sh
-dsh plugin --profile web add dsh-housekeeper
+# 从 GitHub 直装——当前唯一受支持的发布渠道：
+dsh plugin --profile web add github:guo6x/dsh-housekeeper
+
+# 在本地 checkout 开发插件时：
+# dsh plugin --profile web add .
 ```
 
 重启 `dsh web` 后，**设置 → 插件 → 环境管家**。
 
 要求：DSH web profile、Node ≥ 22。
+
+## 60 秒看到它工作
+
+1. 打开 **设置 → 插件 → 环境管家**。
+2. 查看自动发现的工具链与缓存候选项；点一行先预览内容。
+3. 只勾选你认识的临时目录，点 **生成清理计划**。这一步不会删除任何东西。
+4. 阅读批准/拒绝的路径，确认无误后才点击一次性确认按钮。
+
+agent 也走同一条受审阅的路径：先要求 `housekeeper_report`，查看 `housekeeper_plan`，再决定是否把返回 token 交给 `housekeeper_clean`。
 
 ## 安全模型
 
@@ -47,8 +60,7 @@ GUI 设置页 ──fetch──▶ /housekeeper/state|clean/plan→clean|rules�
 
 ```sh
 pnpm install
-node build.mjs         # esbuild → lib/index.js（宿主 ESM）+ lib/client.js（ModuleLoader 包）
-node tests/core.mjs    # 白名单/计划清理/规则/配置沙箱测试（无需真实环境）
+pnpm test              # 构建、安全回归套件、发布包内容检查
 ```
 
 MIT 协议。问题与想法请提 issue。

@@ -2,6 +2,17 @@
 
 All notable changes to dsh-housekeeper.
 
+## [0.3.1] - 2026-08-25
+
+### Fixed
+
+- Make GitHub installation the primary documented command while the npm package is unpublished.
+- Verify the packed release contents in the standard test command and add a Windows CI workflow for the safety regression suite.
+
+### Changed
+
+- Add a bounded, review-first 60-second walkthrough for the GUI and agent-tool paths.
+
 ## [0.3.0] - 2026-08-25
 
 ### Changed
