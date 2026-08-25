@@ -4,18 +4,20 @@
  * Environment housekeeper for DeepSeek Harness:
  *  - toolchain probe → inventory table
  *  - honest scratch/cache scan (sizes, mtimes, truncation markers)
- *  - SAFE one-click cleanup (strict whitelist + realpath, loopback-only)
+ *  - SAFE two-step cleanup (strict whitelist + realpath + expiring plan,
+ *    loopback-only)
  *  - machine rules file ($DSH_HOME/AGENTS.md) view/edit WITH automatic
  *    .bak snapshot before every save and one-command restore
  *  - directory content preview (only for cleanable paths)
  *  - configurable scan roots (defaults per platform, env + config file)
- *  - agent tools housekeeper_report / housekeeper_clean (same whitelist)
+ *  - agent tools housekeeper_report / housekeeper_plan / housekeeper_clean
  */
 import { existsSync } from 'node:fs'
-import { readdir, realpath, rm, stat, lstat, readFile, writeFile } from 'node:fs/promises'
+import { readdir, realpath, rm, stat, lstat, readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
-import { join, resolve, sep } from 'node:path'
+import { join, resolve, sep, dirname, basename } from 'node:path'
 import { homedir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-housekeeper'
 export const inject = ['webServer', 'tools']
@@ -26,6 +28,7 @@ const MAX_WALK_FILES = 4000
 const MAX_LIST_ENTRIES = 200
 const MAX_CLEAN_PATHS = 10
 const MAX_PREVIEW_ENTRIES = 24
+const CLEANUP_PLAN_TTL_MS = 5 * 60 * 1000
 
 function dshHome() {
   return process.env.DSH_HOME ?? join(homedir(), '.dsh')
@@ -67,8 +70,22 @@ export async function saveConfig(next) {
     projects: typeof next?.projects === 'string' && next.projects.length > 0 ? next.projects : current.projects,
     cache: typeof next?.cache === 'string' && next.cache.length > 0 ? next.cache : current.cache,
   }
-  await writeFile(configFilePath(), JSON.stringify(config, null, 2) + '\n', 'utf8')
+  await atomicWrite(configFilePath(), JSON.stringify(config, null, 2) + '\n')
   return config
+}
+
+/** Write beside the target then rename, so rules/config are never half-written. */
+async function atomicWrite(path, content) {
+  const directory = dirname(path)
+  await mkdir(directory, { recursive: true })
+  const temporary = join(directory, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
+  try {
+    await writeFile(temporary, content, 'utf8')
+    await rename(temporary, path)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 export const TOOL_CANDIDATES = [
@@ -271,7 +288,7 @@ export async function isCleanable(path, roots) {
   const projectTmp = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+\\${sep === '\\' ? '\\' : ''}?\\.tmp(?:${sepRe}|$)`, 'i')
   const cacheChild = new RegExp(`^${escapeRe(cache)}${sepRe}[^\\\\/]+$`, 'i')
 
-  if (projectTmpRoot.test(normalized)) return true
+  if (projectTmpRoot.test(normalized)) return confinedUnder(normalized, projects)
   if (projectTmp.test(normalized)) return confinedUnder(normalized, projects)
   if (cacheChild.test(normalized)) return confinedUnder(normalized, cache)
   return false
@@ -298,6 +315,74 @@ export async function cleanPaths(paths, roots) {
     }
   }
   return { removed, rejected }
+}
+
+/**
+ * In-memory, single-use cleanup plans. A path is checked both while planning
+ * and immediately before deletion, so an agent cannot turn a report into an
+ * accidental direct delete call.
+ */
+export class CleanupPlanStore {
+  constructor({ ttlMs = CLEANUP_PLAN_TTL_MS, now = () => Date.now() } = {}) {
+    this.ttlMs = ttlMs
+    this.now = now
+    this.plans = new Map()
+  }
+
+  prune() {
+    const now = this.now()
+    for (const [token, plan] of this.plans) {
+      if (plan.expiresAt <= now) this.plans.delete(token)
+    }
+  }
+
+  async create(paths, roots) {
+    this.prune()
+    const approved = []
+    const rejected = []
+    const list = Array.isArray(paths) ? paths.slice(0, MAX_CLEAN_PATHS) : []
+    for (const path of list) {
+      if (typeof path !== 'string' || path.length === 0) {
+        rejected.push({ path: String(path), reason: 'invalid path' })
+      } else if (await isCleanable(path, roots)) {
+        approved.push(path)
+      } else {
+        rejected.push({ path, reason: 'not in the cleanup whitelist' })
+      }
+    }
+    if (approved.length === 0) return { ok: false, token: null, approved, rejected, expiresAt: null }
+
+    const token = randomUUID()
+    const expiresAt = this.now() + this.ttlMs
+    this.plans.set(token, {
+      paths: approved,
+      roots: { projects: resolve(roots.projects), cache: resolve(roots.cache) },
+      expiresAt,
+    })
+    return { ok: true, token, approved, rejected, expiresAt }
+  }
+
+  async execute(token, roots) {
+    this.prune()
+    if (typeof token !== 'string' || token.length === 0) {
+      return { ok: false, error: 'cleanup plan token is required' }
+    }
+    const plan = this.plans.get(token)
+    if (plan === undefined) {
+      return { ok: false, error: 'cleanup plan is unknown, expired, or already used; create a new plan' }
+    }
+    // Consume before deleting, so a network retry cannot replay a destructive action.
+    this.plans.delete(token)
+    const rootsChanged = !samePath(plan.roots.projects, resolve(roots.projects)) || !samePath(plan.roots.cache, resolve(roots.cache))
+    if (rootsChanged) {
+      return { ok: false, error: 'cleanup roots changed since the plan was created; create a new plan' }
+    }
+    return { ok: true, ...(await cleanPaths(plan.paths, roots)) }
+  }
+}
+
+function samePath(left, right) {
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
 /** Preview the direct children of a cleanable directory. */
@@ -352,8 +437,8 @@ export async function saveRules(content) {
   }
   const path = rulesFilePath()
   const current = await readRulesFile(path)
-  if (current.content !== null) await writeFile(backupPath(), current.content, 'utf8')
-  await writeFile(path, content, 'utf8')
+  if (current.content !== null) await atomicWrite(backupPath(), current.content)
+  await atomicWrite(path, content)
   return { path, backup: await readRulesFile(backupPath()) }
 }
 
@@ -363,8 +448,8 @@ export async function restoreRules() {
   const backup = await readRulesFile(backupPath())
   if (backup.content === null) throw new Error('no backup available (never saved via the panel)')
   const current = await readRulesFile(path)
-  if (current.content !== null) await writeFile(backupPath(), current.content, 'utf8')
-  await writeFile(path, backup.content, 'utf8')
+  if (current.content !== null) await atomicWrite(backupPath(), current.content)
+  await atomicWrite(path, backup.content)
   return { path, backup: await readRulesFile(backupPath()) }
 }
 
@@ -397,6 +482,7 @@ const textBlock = text => [{ type: 'text', text }]
 export function apply(ctx) {
   const webServer = ctx.webServer
   const tools = ctx.tools
+  const cleanupPlans = new CleanupPlanStore()
 
   ctx.effect(() => webServer.register({
     kind: 'prefix',
@@ -414,13 +500,20 @@ export function apply(ctx) {
           const roots = await loadConfig()
           const [inventory, caches] = await Promise.all([probeToolchain(), scanCaches(roots)])
           sendJson(res, 200, { inventory, caches, roots })
-        } else if (req.method === 'POST' && suffix === '/clean') {
+        } else if (req.method === 'POST' && suffix === '/clean/plan') {
           const body = JSON.parse(await readBody(req) || '{}')
           if (!Array.isArray(body.paths)) {
             sendJson(res, 400, { error: 'paths must be an array' })
             return
           }
-          sendJson(res, 200, await cleanPaths(body.paths, await loadConfig()))
+          sendJson(res, 200, await cleanupPlans.create(body.paths, await loadConfig()))
+        } else if (req.method === 'POST' && suffix === '/clean') {
+          const body = JSON.parse(await readBody(req) || '{}')
+          if (typeof body.token !== 'string') {
+            sendJson(res, 400, { error: 'cleanup plan token is required' })
+            return
+          }
+          sendJson(res, 200, await cleanupPlans.execute(body.token, await loadConfig()))
         } else if (req.method === 'GET' && suffix === '/preview') {
           const path = url.searchParams.get('path')
           if (typeof path !== 'string' || path.length === 0) {
@@ -494,17 +587,30 @@ export function apply(ctx) {
         ),
       ),
       define(
-        'housekeeper_clean',
-        'Delete scratch/cache directories through the SAME whitelist as the GUI panel: only project .tmp dirs and cache-root children are deletable; everything else is rejected. Pass absolute paths. Returns what was removed and what was rejected with reasons.',
+        'housekeeper_plan',
+        'Inspect requested scratch/cache directories through the cleanup whitelist and create a single-use cleanup plan. This does NOT delete anything. Review the approved paths, then pass the returned token to housekeeper_clean within five minutes.',
         obj({
           paths: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Absolute directory paths to delete (max 10 per call).',
+            description: 'Absolute directory paths to inspect for cleanup (max 10 per call).',
           },
         }, ['paths']),
-        async args => cleanPaths(args.paths, await loadConfig()),
-        value => textBlock(`removed ${value.removed.length}: ${value.removed.join(', ') || 'none'}\nrejected ${value.rejected.length}: ${value.rejected.map(item => `${item.path} (${item.reason})`).join('; ') || 'none'}`),
+        async args => cleanupPlans.create(args.paths, await loadConfig()),
+        value => textBlock(value.ok
+          ? `cleanup plan ready (expires ${new Date(value.expiresAt).toISOString()}):\napproved ${value.approved.length}: ${value.approved.join(', ')}\nrejected ${value.rejected.length}: ${value.rejected.map(item => `${item.path} (${item.reason})`).join('; ') || 'none'}\ntoken: ${value.token}`
+          : `no paths approved. rejected ${value.rejected.length}: ${value.rejected.map(item => `${item.path} (${item.reason})`).join('; ') || 'none'}`),
+      ),
+      define(
+        'housekeeper_clean',
+        'Execute a previously reviewed, single-use housekeeper_plan token. The token expires after five minutes and paths are checked against the whitelist again immediately before deletion.',
+        obj({
+          token: { type: 'string', description: 'The single-use token returned by housekeeper_plan.' },
+        }, ['token']),
+        async args => cleanupPlans.execute(args.token, await loadConfig()),
+        value => textBlock(value.ok
+          ? `removed ${value.removed.length}: ${value.removed.join(', ') || 'none'}\nrejected ${value.rejected.length}: ${value.rejected.map(item => `${item.path} (${item.reason})`).join('; ') || 'none'}`
+          : `cleanup not executed: ${value.error}`),
       ),
     ]
     for (const def of defs) {

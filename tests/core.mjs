@@ -8,7 +8,7 @@ import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  probeToolchain, scanCaches, isCleanable, cleanPaths, previewPath,
+  probeToolchain, scanCaches, isCleanable, CleanupPlanStore, previewPath,
   saveRules, restoreRules, rulesFilePath, loadConfig, saveConfig, configFilePath,
 } from '../lib/index.js'
 
@@ -74,17 +74,32 @@ check('preview: sorted dirs first', preview.entries?.[0]?.dir === true || previe
 const previewDenied = await previewPath(join(ROOTS.projects, 'repo1', 'src'), ROOTS)
 check('preview: rejected for non-cleanable path', previewDenied.ok === false)
 
-// ---- clean with cap ----
-const outcome = await cleanPaths([
+// ---- cleanup plan: inspect first, then single-use execution ----
+const plans = new CleanupPlanStore()
+const plan = await plans.create([
   tmp,
   join(CACHE, 'foo'),
   join(ROOTS.projects, 'repo1', 'src'),
   'C:\\Windows\\Temp',
   ...Array.from({ length: 20 }, (_, i) => join(CACHE, 'nope' + i)),
 ], ROOTS)
+check('plan: approves 2 cleanable paths', plan.ok === true && plan.approved.length === 2, JSON.stringify(plan.approved))
+check('plan: cap processes max 10 total', plan.approved.length + plan.rejected.length === 10, `${plan.approved.length} approved + ${plan.rejected.length} rejected`)
+const outcome = await plans.execute(plan.token, ROOTS)
 check('clean: removed 2', outcome.removed.length === 2, JSON.stringify(outcome.removed))
-check('clean: cap processes max 10 total', outcome.removed.length + outcome.rejected.length === 10, `${outcome.removed.length} removed + ${outcome.rejected.length} rejected`)
 check('clean: keep.txt survives', existsSync(join(ROOTS.projects, 'repo1', 'src', 'keep.txt')))
+const replay = await plans.execute(plan.token, ROOTS)
+check('plan: token is single-use', replay.ok === false && /unknown|expired|already used/.test(replay.error), replay.error)
+let clock = 1000
+const expiringPlans = new CleanupPlanStore({ ttlMs: 10, now: () => clock })
+const expiringPlan = await expiringPlans.create([many], ROOTS)
+clock += 11
+const expired = await expiringPlans.execute(expiringPlan.token, ROOTS)
+check('plan: token expires', expired.ok === false && /unknown|expired/.test(expired.error), expired.error)
+const rootsPlans = new CleanupPlanStore()
+const rootsPlan = await rootsPlans.create([many], ROOTS)
+const rootsChanged = await rootsPlans.execute(rootsPlan.token, { ...ROOTS, cache: join(SB, 'different-cache') })
+check('plan: rejects changed roots', rootsChanged.ok === false && /roots changed/.test(rootsChanged.error), rootsChanged.error)
 
 // ---- rules backup / restore (sandboxed DSH_HOME) ----
 const prevHome = process.env.DSH_HOME

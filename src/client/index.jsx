@@ -119,6 +119,7 @@ function CachePanel({ state, refresh }) {
   const [checked, setChecked] = useState(new Set())
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
+  const [plan, setPlan] = useState(null)
   const [expanded, setExpanded] = useState(null)
 
   const toggle = path => {
@@ -126,6 +127,7 @@ function CachePanel({ state, refresh }) {
     if (next.has(path)) next.delete(path)
     else next.add(path)
     setChecked(next)
+    setPlan(null)
   }
 
   const runClean = async () => {
@@ -134,17 +136,28 @@ function CachePanel({ state, refresh }) {
     setBusy(true)
     setResult(null)
     try {
-      const res = await fetch('/housekeeper/clean', {
+      const isConfirming = plan !== null
+      const res = await fetch(isConfirming ? '/housekeeper/clean' : '/housekeeper/clean/plan', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ paths }),
+        body: JSON.stringify(isConfirming ? { token: plan.token } : { paths }),
       })
       if (!res.ok) throw new Error(`http ${res.status}`)
       const outcome = await res.json()
-      setResult(outcome)
-      setChecked(new Set())
-      setExpanded(null)
-      await refresh()
+      if (!isConfirming) {
+        if (outcome.ok && outcome.token) {
+          setPlan(outcome)
+          setResult({ message: `已生成一次性清理计划：${outcome.approved.length} 项，5 分钟内确认执行。` })
+        } else {
+          setResult({ error: `没有可清理的目录。${outcome.rejected?.map(item => item.reason).join('；') ?? ''}` })
+        }
+      } else {
+        setPlan(null)
+        setResult(outcome)
+        setChecked(new Set())
+        setExpanded(null)
+        if (outcome.ok) await refresh()
+      }
     } catch (err) {
       setResult({ error: String(err.message ?? err) })
     } finally {
@@ -187,14 +200,17 @@ function CachePanel({ state, refresh }) {
     React.createElement('div', { style: { marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
       React.createElement('button', {
         style: dangerBtnStyle,
-        disabled: busy || checked.size === 0,
-        title: '清理选中目录',
+        disabled: busy || (plan === null && checked.size === 0),
+        title: plan ? '执行已生成的一次性清理计划' : '先生成清理计划，不会立刻删除',
         onClick: runClean,
-      }, `清理选中（${checked.size} 项 / ${fmtBytes(total)}）`),
-      React.createElement('span', { style: { fontSize: 11, opacity: 0.6 } }, '点行展开预览 · * 表示扫描截断 · ⚠ 长期未动'),
+      }, plan ? `确认清理（${plan.approved.length} 项）` : `生成清理计划（${checked.size} 项 / ${fmtBytes(total)}）`),
+      plan
+        ? React.createElement('button', { style: btnStyle, disabled: busy, onClick: () => setPlan(null) }, '取消计划')
+        : null,
+      React.createElement('span', { style: { fontSize: 11, opacity: 0.6 } }, plan ? '计划为一次性 token，5 分钟后失效；确认后才会删除。' : '点行展开预览 · * 表示扫描截断 · ⚠ 长期未动'),
       result
         ? React.createElement('span', { style: { fontSize: 11, color: result.error ? '#e08a8a' : '#8ad08a' } },
-            result.error ?? `已删除 ${result.removed?.length ?? 0} 项，拒绝 ${result.rejected?.length ?? 0} 项`)
+            result.error ?? result.message ?? (result.ok === false ? result.error : `已删除 ${result.removed?.length ?? 0} 项，拒绝 ${result.rejected?.length ?? 0} 项`))
         : null,
     ),
   )
