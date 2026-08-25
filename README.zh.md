@@ -11,28 +11,40 @@
 - 🌍 **可配置** —— 项目/缓存扫描根目录按平台默认（Windows: `D:\github` / `D:\environment\cache`），面板里可改，环境变量可覆盖
 - 🤖 **agent 工具** —— `housekeeper_report`（台账+磁盘占用报告）、`housekeeper_plan`（只审阅）与 `housekeeper_clean`（一次性 token 执行）
 
-## 安装
+## 安装——复制、粘贴、验收
 
 ```sh
 # 从 GitHub 直装——当前唯一受支持的发布渠道：
 dsh plugin --profile web add github:guo6x/dsh-housekeeper
-
-# 在本地 checkout 开发插件时：
-# dsh plugin --profile web add .
 ```
 
-重启 `dsh web` 后，**设置 → 插件 → 环境管家**。
+如果 `dsh web` 正在运行，重启它，再打开 **设置 → 插件 → 环境管家**。**看到“工具链台账”区块，就说明安装完成。**
 
-要求：DSH web profile、Node ≥ 22。
+要求：DSH web profile、Node ≥ 22。插件不需要账号、API key 或额外服务。
 
-## 60 秒看到它工作
+从本地 checkout 开发？在仓库目录执行 `dsh plugin --profile web add .`。仓库已提交 `lib/` 构建产物，所以 GitHub 安装不会跑构建脚本。
+
+## 60 秒完成一次安全验收
+
+**这段流程不会删除文件，也不会写入机器规则。**
 
 1. 打开 **设置 → 插件 → 环境管家**。
 2. 查看自动发现的工具链与缓存候选项；点一行先预览内容。
-3. 只勾选你认识的临时目录，点 **生成清理计划**。这一步不会删除任何东西。
-4. 阅读批准/拒绝的路径，确认无误后才点击一次性确认按钮。
+3. 先不要勾选任何目录。这样已经在不改动机器的前提下验收了台账和候选列表。
+
+想用对话完成同样的无副作用验收，直接粘贴：
+
+> 运行 `housekeeper_report`，总结探测到的工具链和最大的缓存候选项。**不要**生成清理计划、删除文件或修改机器规则。
+
+真的准备清理时，再只勾选你认识的临时目录，点 **生成清理计划**。先阅读批准/拒绝的路径；在你明确使用该计划的一次性确认动作前，删除仍然不可能发生。
 
 agent 也走同一条受审阅的路径：先要求 `housekeeper_report`，查看 `housekeeper_plan`，再决定是否把返回 token 交给 `housekeeper_clean`。
+
+### 如果面板没有出现
+
+- 确认插件安装在 **web** profile：`dsh plugin --profile web list dsh-housekeeper`。
+- 安装后必须重启 `dsh web`；仅刷新浏览器不会加载新的宿主代码。
+- 确认 Node 为 22 或更新版本。台账不依赖 Edge、Chrome 或云端凭据。
 
 ## 安全模型
 

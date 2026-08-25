@@ -2,6 +2,12 @@
 
 All notable changes to dsh-housekeeper.
 
+## [0.3.2] - 2026-08-25
+
+### Changed
+
+- Make first-run acceptance explicit in both READMEs: install, restart, visible success signal, a non-destructive GUI/chat demo, and recovery steps.
+
 ## [0.3.1] - 2026-08-25
 
 ### Fixed
