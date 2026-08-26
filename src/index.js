@@ -29,6 +29,7 @@ const MAX_LIST_ENTRIES = 200
 const MAX_CLEAN_PATHS = 10
 const MAX_PREVIEW_ENTRIES = 24
 const CLEANUP_PLAN_TTL_MS = 5 * 60 * 1000
+const VERSION_TIMEOUT_MS = 10_000
 
 function dshHome() {
   return process.env.DSH_HOME ?? join(homedir(), '.dsh')
@@ -192,7 +193,7 @@ function readWindowsFileVersion(path) {
       '-NonInteractive',
       '-Command',
       `(Get-Item -LiteralPath '${literalPath}').VersionInfo.ProductVersion`,
-    ], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000, windowsHide: true })
+    ], { stdio: ['ignore', 'pipe', 'pipe'], timeout: VERSION_TIMEOUT_MS, windowsHide: true })
     const line = firstOutputLine(out)
     return line && line.length < 160 ? line : null
   } catch {
@@ -207,7 +208,7 @@ function readVersion(path, versionArg, toolName) {
   try {
     const out = execFileSync(path, versionArg, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 4000,
+      timeout: VERSION_TIMEOUT_MS,
       windowsHide: true,
       // Windows cannot execute .cmd/.bat files directly through spawnSync.
       // Use the native shell only for the known tool path discovered above.
