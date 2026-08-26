@@ -44,7 +44,7 @@ if (process.platform === 'win32') {
   const pnpm = versionedInventory.find(tool => tool.name === 'pnpm')
   const edge = versionedInventory.find(tool => tool.name === 'edge')
   const chrome = versionedInventory.find(tool => tool.name === 'chrome')
-  check('probe: Windows .CMD version is readable', !pnpm?.path || typeof pnpm.version === 'string')
+  check('probe: Windows .CMD version is readable', !pnpm?.path || typeof pnpm.version === 'string', JSON.stringify({ path: pnpm?.path, version: pnpm?.version }))
   check('probe: Edge version comes from file metadata', !edge?.path || /^\d+(?:\.\d+)+$/.test(edge.version ?? ''))
   check('probe: Chrome version comes from file metadata', !chrome?.path || /^\d+(?:\.\d+)+$/.test(chrome.version ?? ''))
 }

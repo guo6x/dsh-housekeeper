@@ -170,15 +170,25 @@ function findOnPath(command) {
   try {
     const where = process.platform === 'win32' ? 'where' : 'which'
     const out = execFileSync(where, [command], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000, windowsHide: true })
-    const line = firstOutputLine(out)
+    const lines = outputLines(out)
+    // `where` may return both a PATHEXT-less shim and its real Windows
+    // launcher (for example `pnpm` followed by `pnpm.CMD`). Prefer a known
+    // executable/script extension so the version probe can launch it.
+    const line = process.platform === 'win32'
+      ? lines.find(candidate => /\.(?:exe|cmd|bat)$/i.test(candidate)) ?? lines[0]
+      : lines[0]
     return line && line.length > 0 ? line : null
   } catch {
     return null
   }
 }
 
+function outputLines(value) {
+  return value.toString('utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+}
+
 function firstOutputLine(value) {
-  return value.toString('utf8').split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null
+  return outputLines(value)[0] ?? null
 }
 
 function readWindowsFileVersion(path) {
