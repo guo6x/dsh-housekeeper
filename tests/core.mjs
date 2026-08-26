@@ -39,6 +39,15 @@ const check = (label, condition, extra = '') => {
 const inventory = probeToolchain({ withVersions: false })
 check('probe: 7 tools listed', inventory.length === 7)
 check('probe: entries shaped', inventory.every(tool => tool.name && 'path' in tool && 'version' in tool))
+if (process.platform === 'win32') {
+  const versionedInventory = probeToolchain()
+  const pnpm = versionedInventory.find(tool => tool.name === 'pnpm')
+  const edge = versionedInventory.find(tool => tool.name === 'edge')
+  const chrome = versionedInventory.find(tool => tool.name === 'chrome')
+  check('probe: Windows .CMD version is readable', !pnpm?.path || typeof pnpm.version === 'string')
+  check('probe: Edge version comes from file metadata', !edge?.path || /^\d+(?:\.\d+)+$/.test(edge.version ?? ''))
+  check('probe: Chrome version comes from file metadata', !chrome?.path || /^\d+(?:\.\d+)+$/.test(chrome.version ?? ''))
+}
 
 // ---- deletion whitelist ----
 const tmp = join(ROOTS.projects, 'repo1', '.tmp')

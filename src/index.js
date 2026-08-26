@@ -169,18 +169,52 @@ function findOnPath(command) {
   try {
     const where = process.platform === 'win32' ? 'where' : 'which'
     const out = execFileSync(where, [command], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000, windowsHide: true })
-    const line = out.toString('utf8').split(/\r?\n/)[0]?.trim()
+    const line = firstOutputLine(out)
     return line && line.length > 0 ? line : null
   } catch {
     return null
   }
 }
 
-function readVersion(path, versionArg) {
+function firstOutputLine(value) {
+  return value.toString('utf8').split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null
+}
+
+function readWindowsFileVersion(path) {
   try {
-    const out = execFileSync(path, versionArg, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000, windowsHide: true })
-    const text = out.toString('utf8').split(/\r?\n/)[0]?.trim()
-    return text && text.length > 0 && text.length < 160 ? text : null
+    // Chromium's --version output is a localized "open in the existing
+    // browser session" message on Windows, not the executable version. Read
+    // the version resource instead so the inventory remains deterministic and
+    // independent of the user's code page or running browser sessions.
+    const literalPath = path.replaceAll("'", "''")
+    const out = execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `(Get-Item -LiteralPath '${literalPath}').VersionInfo.ProductVersion`,
+    ], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000, windowsHide: true })
+    const line = firstOutputLine(out)
+    return line && line.length < 160 ? line : null
+  } catch {
+    return null
+  }
+}
+
+function readVersion(path, versionArg, toolName) {
+  if (process.platform === 'win32' && (toolName === 'edge' || toolName === 'chrome')) {
+    return readWindowsFileVersion(path)
+  }
+  try {
+    const out = execFileSync(path, versionArg, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 4000,
+      windowsHide: true,
+      // Windows cannot execute .cmd/.bat files directly through spawnSync.
+      // Use the native shell only for the known tool path discovered above.
+      shell: process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(path),
+    })
+    const line = firstOutputLine(out)
+    return line && line.length < 160 ? line : null
   } catch {
     return null
   }
@@ -192,7 +226,7 @@ export function probeToolchain(options = {}) {
     let path = tool.candidates.find(candidate => existsSync(candidate))
     if (path === undefined) path = findOnPath(tool.name)
     const entry = { name: tool.name, display: tool.display, path, version: null }
-    if (path !== null && withVersions) entry.version = readVersion(path, tool.versionArg)
+    if (path !== null && withVersions) entry.version = readVersion(path, tool.versionArg, tool.name)
     return entry
   })
 }

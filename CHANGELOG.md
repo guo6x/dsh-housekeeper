@@ -2,6 +2,13 @@
 
 All notable changes to dsh-housekeeper.
 
+## [0.3.3] - 2026-08-26
+
+### Fixed
+
+- Read Windows `.cmd` tool versions through the native shell so pnpm is detected correctly.
+- Read Edge and Chrome executable version metadata instead of localized `--version` session messages, avoiding code-page mojibake in the Web GUI.
+
 ## [0.3.2] - 2026-08-25
 
 ### Changed
