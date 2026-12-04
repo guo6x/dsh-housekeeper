@@ -539,7 +539,7 @@ export function apply(ctx) {
         sendJson(res, 403, { error: 'loopback only' })
         return
       }
-      if (!isTrustedPluginRequest(req, { bindHost: webServer.host, protocol: webServer.protocol })) {
+      if (!isTrustedPluginRequest(req)) {
         sendJson(res, 403, { error: 'forbidden' })
         return
       }

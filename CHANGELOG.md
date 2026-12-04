@@ -6,6 +6,7 @@ All notable changes to dsh-housekeeper.
 
 ### Security
 
+- Enforce the exact listener authority in the panel request fence: Host port must match the real socket localPort, Origin scheme must match the HTTP/HTTPS listener, only same-origin/none Fetch-Metadata is accepted, and Host userinfo/path/query/hash is rejected. Added real-socket regressions.
 - Require application/json for HTTP mutations before parsing request bodies, even when browser-origin markers are absent. Add regressions for text/plain and missing content types; keep native JSON clients and same-origin panel requests supported.
 
 ### Security
