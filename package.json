@@ -38,7 +38,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs && node tests/core.mjs && node tests/security.mjs && node tests/client-contract.mjs && pnpm pack --dry-run"
+    "test": "node build.mjs && node tests/core.mjs && node tests/security.mjs && node tests/client-contract.mjs && node tests/socket-fence.mjs && pnpm pack --dry-run"
   },
   "keywords": [
     "dsh",

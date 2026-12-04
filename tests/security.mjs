@@ -72,7 +72,7 @@ async function call({ method = 'GET', url = '/housekeeper/state', headers = { ho
   request.method = method
   request.url = url
   request.headers = headers
-  request.socket = { remoteAddress: remote }
+  request.socket = { remoteAddress: remote, localPort: 3080 }
   const response = makeResponse()
   await registeredRoute.handler(request, response)
   return response.result
@@ -101,6 +101,21 @@ try {
 
   const opaque = await call({ headers: { host: '127.0.0.1:3080', origin: 'null' } })
   check('rejects an opaque Origin', opaque.status === 403, String(opaque.status))
+
+  const wrongPort = await call({ headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1' } })
+  check('rejects a Host for a different listener port', wrongPort.status === 403, String(wrongPort.status))
+
+  const wrongScheme = await call({ headers: { host: '127.0.0.1:3080', origin: 'https://127.0.0.1:3080' } })
+  check('rejects an Origin with a different scheme', wrongScheme.status === 403, String(wrongScheme.status))
+
+  const sameSite = await call({ headers: { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080', 'sec-fetch-site': 'same-site' } })
+  check('rejects same-site Fetch-Metadata', sameSite.status === 403, String(sameSite.status))
+
+  const userinfo = await call({ headers: { host: 'attacker.test@127.0.0.1:3080' } })
+  check('rejects userinfo in Host', userinfo.status === 403, String(userinfo.status))
+
+  const noPort = await call({ headers: { host: '127.0.0.1' } })
+  check('rejects a Host without the actual listener port', noPort.status === 403, String(noPort.status))
 
   const remote = await call({ headers: { host: '127.0.0.1:3080' }, remote: '203.0.113.9' })
   check('still rejects a non-loopback socket', remote.status === 403 && remote.body.includes('loopback only'), remote.body.slice(0, 80))

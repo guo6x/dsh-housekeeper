@@ -1,86 +1,59 @@
 /**
- * Browser-trust fence for the plugin's loopback HTTP routes.
+ * Browser-trust fence for this plugin's loopback HTTP routes.
  *
- * Mirrors the Host / Origin / Sec-Fetch-Site checks DSH applies to /api
- * (packages/client/connection/src/api-request-trust.ts): a loopback
- * remoteAddress alone does not stop a malicious page from reaching
- * 127.0.0.1, nor a DNS-rebinding page whose Host names the attacker domain.
- * A browser fills Host from the URL it believes it is talking to, so the Host
- * fence is the one header rebinding cannot forge; Origin and Sec-Fetch-Site
- * then reject cross-site requests. Non-browser local clients (curl, tests)
- * carry Host but no browser markers and stay allowed.
+ * Mirrors the host's /api Host / Origin / Sec-Fetch-Site contract and the
+ * separately-proven Pilot helper: loopback is checked from the real socket,
+ * the Host authority must match the actual listener port and scheme, and an
+ * attached Origin must equal that exact authority. A loopback remoteAddress
+ * alone is not treated as trust. This is not authentication against other
+ * local programs.
  */
+
+const LOOPBACKS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 function header(headers, name) {
   if (headers === undefined || headers === null) return undefined
-  const direct = headers[name] ?? headers[name.toLowerCase()]
-  if (typeof direct === 'string') return direct
-  if (Array.isArray(direct) && typeof direct[0] === 'string') return direct[0]
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() !== name) continue
-    if (typeof value === 'string') return value
-    if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
-  }
+  const value = headers[name] ?? headers[name.toLowerCase()]
+  if (typeof value === 'string') return value
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
   return undefined
-}
-
-function parseAuthority(authority, scheme = 'http:') {
-  try {
-    return new URL(`${scheme}//${authority}`)
-  } catch {
-    return undefined
-  }
-}
-
-function isLoopbackHostname(hostname) {
-  if (hostname === 'localhost' || hostname === '[::1]') return true
-  const parts = hostname.split('.')
-  return parts.length === 4
-    && parts[0] === '127'
-    && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)
-}
-
-function isBindAddressAuthority(hostUrl, bindHost) {
-  if (typeof bindHost !== 'string' || bindHost.length === 0) return false
-  const zoneAt = bindHost.indexOf('%')
-  const address = zoneAt === -1 ? bindHost : bindHost.slice(0, zoneAt)
-  const bindUrl = parseAuthority(address.includes(':') ? `[${address}]` : address)
-  return bindUrl !== undefined && bindUrl.hostname === hostUrl.hostname
-}
-
-function isSameAuthorityOrigin(origin, host) {
-  let originUrl
-  try {
-    originUrl = new URL(origin)
-  } catch {
-    return false
-  }
-  const scheme = originUrl.protocol === 'https:' ? 'https:'
-    : originUrl.protocol === 'http:' ? 'http:'
-      : undefined
-  if (scheme === undefined) return false
-  const hostUrl = parseAuthority(host, scheme)
-  return hostUrl !== undefined && originUrl.host === hostUrl.host
 }
 
 /**
  * Decide whether one plugin HTTP request may run.
- * @param request - Node HTTP request facts (headers, at minimum).
- * @param options - listener bind host and protocol, when available.
- * @returns true only when Host is ours and attached browser markers are same-origin.
+ * @param request - Node HTTP request (headers and socket facts).
+ * @returns true only for a loopback peer with an exact local Host and a
+ *   supported same-origin/none browser fetch context.
  */
-export function isTrustedPluginRequest(request, options = {}) {
-  const bindHost = options.bindHost
-  const protocol = options.protocol === 'https:' ? 'https:' : 'http:'
+export function isTrustedPluginRequest(request) {
+  const socket = request?.socket
+  if (!LOOPBACKS.has(socket?.remoteAddress ?? '')) return false
   const headers = request?.headers
   const host = header(headers, 'host')
-  if (host === undefined) return false
-  const hostUrl = parseAuthority(host, protocol)
-  if (hostUrl === undefined) return false
-  if (!isLoopbackHostname(hostUrl.hostname) && !isBindAddressAuthority(hostUrl, bindHost)) return false
-  const fetchSite = header(headers, 'sec-fetch-site')
-  if (fetchSite !== undefined && fetchSite.toLowerCase() === 'cross-site') return false
+  if (typeof host !== 'string' || host !== host.trim() || /[\s,@/\\?#]/.test(host)) return false
+  const protocol = socket.encrypted ? 'https:' : 'http:'
+  let authority
+  try {
+    authority = new URL(protocol + '//' + host)
+  } catch {
+    return false
+  }
+  if (!LOCAL_HOSTS.has(authority.hostname) || authority.username || authority.password) return false
+  const port = Number(authority.port || (protocol === 'https:' ? 443 : 80))
+  if (socket.localPort !== undefined && port !== socket.localPort) return false
+  const site = header(headers, 'sec-fetch-site')
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false
   const origin = header(headers, 'origin')
-  if (origin === undefined) return true
-  return isSameAuthorityOrigin(origin, host)
+  if (origin !== undefined) {
+    if (typeof origin !== 'string') return false
+    let source
+    try {
+      source = new URL(origin)
+    } catch {
+      return false
+    }
+    if (origin !== source.origin || source.origin !== authority.origin) return false
+  }
+  return true
 }
