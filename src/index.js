@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { join, resolve, sep, dirname, basename } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { isTrustedPluginRequest } from './request-trust.js'
 
 export const name = 'dsh-housekeeper'
 export const inject = ['webServer', 'tools']
@@ -329,8 +330,8 @@ export async function isCleanable(path, roots) {
   const projects = resolve(roots.projects)
   const cache = resolve(roots.cache)
 
-  const projectTmpRoot = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+\\${sep === '\\' ? '\\' : ''}?\\.tmp$`, 'i')
-  const projectTmp = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+\\${sep === '\\' ? '\\' : ''}?\\.tmp(?:${sepRe}|$)`, 'i')
+  const projectTmpRoot = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+${sepRe}\\.tmp$`, 'i')
+  const projectTmp = new RegExp(`^${escapeRe(projects)}${sepRe}[^\\\\/]+${sepRe}\\.tmp(?:${sepRe}|$)`, 'i')
   const cacheChild = new RegExp(`^${escapeRe(cache)}${sepRe}[^\\\\/]+$`, 'i')
 
   if (projectTmpRoot.test(normalized)) return confinedUnder(normalized, projects)
@@ -536,6 +537,16 @@ export function apply(ctx) {
       const remote = req.socket.remoteAddress ?? ''
       if (!LOOPBACKS.has(remote)) {
         sendJson(res, 403, { error: 'loopback only' })
+        return
+      }
+      if (!isTrustedPluginRequest(req, { bindHost: webServer.host, protocol: webServer.protocol })) {
+        sendJson(res, 403, { error: 'forbidden' })
+        return
+      }
+      const contentType = req.headers['content-type']
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
+        && (typeof contentType !== 'string' || !/^application\/json(?:\s*;|$)/i.test(contentType.trim()))) {
+        sendJson(res, 415, { error: 'mutating requests require application/json' })
         return
       }
       const url = new URL(req.url ?? '/', 'http://x')
