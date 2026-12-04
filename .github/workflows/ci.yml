@@ -5,17 +5,32 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   safety:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Install pnpm
-        run: npm install -g pnpm@11
+        run: npm install -g pnpm@11.28.5
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build, test, and inspect release package
+      - name: Node 22 build and complete test suite
         run: pnpm test
+      - name: Verify committed Git-install bundles
+        run: git diff --exit-code -- lib
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pnpm for Node 24
+        run: npm install -g pnpm@11.28.5
+      - name: Node 24 build and complete test suite
+        run: pnpm test
+      - name: Verify Node 24 produces identical bundles
+        run: git diff --exit-code -- lib

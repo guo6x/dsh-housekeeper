@@ -2,6 +2,21 @@
 
 All notable changes to dsh-housekeeper.
 
+## [0.3.4] - 2026-12-04
+
+### Security
+
+- Require application/json for HTTP mutations before parsing request bodies, even when browser-origin markers are absent. Add regressions for text/plain and missing content types; keep native JSON clients and same-origin panel requests supported.
+
+### Security
+
+- Require the DSH Host / Origin / Sec-Fetch-Site browser fence on every `/housekeeper/*` route in addition to the loopback socket check. Cross-site `text/plain` POSTs can no longer write `AGENTS.md` or `housekeeper.json`, and a DNS-rebinding Host can no longer read or mutate local state.
+- Fix the Windows cleanup whitelist so only `<projects-root>/<repo>/.tmp` is cleanable; a sibling `<projects-root>/<name>.tmp` directory is no longer approved.
+
+### Added
+
+- Add `tests/security.mjs` covering the fence and blocked cross-site writes, and document the uninstall/upgrade path.
+
 ## [0.3.3] - 2026-08-26
 
 ### Fixed

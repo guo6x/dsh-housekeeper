@@ -18,17 +18,36 @@
 dsh plugin --profile web add github:guo6x/dsh-housekeeper
 ```
 
-如果 `dsh web` 正在运行，重启它，再打开 **设置 → 插件 → 环境管家**。**看到“工具链台账”区块，就说明安装完成。**
+如果 `dsh web` 正在运行，重启它，再打开 **账号菜单 → 设置 → 内置插件 → 环境管家**。**看到“工具链台账”区块，就说明安装完成。**
 
 要求：DSH web profile、Node ≥ 22。插件不需要账号、API key 或额外服务。
 
 从本地 checkout 开发？在仓库目录执行 `dsh plugin --profile web add .`。仓库已提交 `lib/` 构建产物，所以 GitHub 安装不会跑构建脚本。
 
+## 卸载
+
+```sh
+dsh plugin --profile web remove dsh-housekeeper
+```
+
+重启 `dsh web`，面板即消失；已保存的扫描根目录（`$DSH_HOME/housekeeper.json`）与机器规则及备份（`$DSH_HOME/AGENTS.md`、`AGENTS.md.bak`）属于用户数据，会保留下来。
+
+## 升级
+
+要可靠地换到更新的 GitHub 提交，建议重装；未固定的 Git 依赖可能继续沿用旧解析：
+
+```sh
+dsh plugin --profile web remove dsh-housekeeper
+dsh plugin --profile web add github:guo6x/dsh-housekeeper
+```
+
+完成后重启 `dsh web`。扫描根目录和机器规则都会保留，只替换插件文件。
+
 ## 60 秒完成一次安全验收
 
 **这段流程不会删除文件，也不会写入机器规则。**
 
-1. 打开 **设置 → 插件 → 环境管家**。
+1. 打开 **账号菜单 → 设置 → 内置插件 → 环境管家**。
 2. 查看自动发现的工具链与缓存候选项；点一行先预览内容。
 3. 先不要勾选任何目录。这样已经在不改动机器的前提下验收了台账和候选列表。
 
@@ -48,7 +67,7 @@ agent 也走同一条受审阅的路径：先要求 `housekeeper_report`，查�
 
 ## 安全模型
 
-- 全部路由仅接受回环地址（非 127.0.0.1/::1 一律 403）
+- 所有路由先检查回环 socket，再按 DSH `/api` 的 Host / Origin / Sec-Fetch-Site 契约拒绝 DNS rebinding 与跨站请求（否则 403）；只有回环地址本身不构成信任
 - **清理白名单**（满足全部条件才允许删除）：
   - 路径位于 `<项目根>\<仓库>\ .tmp\` 之下，或 `<缓存根>\` 的直接子目录
   - 规范化后不越过白名单根（拒绝 `..`）
@@ -76,3 +95,7 @@ pnpm test              # 构建、安全回归套件、发布包内容检查
 ```
 
 MIT 协议。问题与想法请提 issue。
+
+## 本地 HTTP 请求约定
+
+回环面板路由处理请求前会校验 Host、Origin 和 Sec-Fetch-Site；写操作还必须提供 `Content-Type: application/json`（否则返回 415），没有浏览器标记的本地客户端也不例外。这不是针对同用户其他进程的身份认证，不要把这些路由代理给不可信网络。

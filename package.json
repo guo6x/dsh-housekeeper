@@ -1,6 +1,6 @@
 {
   "name": "dsh-housekeeper",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Environment housekeeper for DeepSeek Harness: toolchain inventory, agent scratch/cache scan with safe one-click cleanup, and the machine rules file (AGENTS.md) view/edit - all in the Web GUI settings. Zero runtime dependencies.",
   "type": "module",
   "exports": {
@@ -38,7 +38,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node build.mjs && node tests/core.mjs && pnpm pack --dry-run"
+    "test": "node build.mjs && node tests/core.mjs && node tests/security.mjs && node tests/client-contract.mjs && pnpm pack --dry-run"
   },
   "keywords": [
     "dsh",

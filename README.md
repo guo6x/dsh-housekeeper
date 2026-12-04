@@ -18,17 +18,36 @@ Keep your agent's hands clean: **toolchain inventory, two-step cache cleanup, an
 dsh plugin --profile web add github:guo6x/dsh-housekeeper
 ```
 
-Restart a running `dsh web` process, then open **Settings → Plugins → 环境管家**. **Seeing the Toolchain inventory section means installation is complete.**
+Restart a running `dsh web` process, then open **Account menu → Settings → Built-in plugins → 环境管家**. **Seeing the Toolchain inventory section means installation is complete.**
 
 Requirements: the DSH web profile and Node ≥ 22. The plugin needs no account, API key, or extra service.
 
 Developing from a checkout instead? Run `dsh plugin --profile web add .` from the repository directory. The committed `lib/` files mean GitHub installs do not run a build script.
 
+## Uninstall
+
+```sh
+dsh plugin --profile web remove dsh-housekeeper
+```
+
+Restart `dsh web`. The panel disappears; your saved scan roots (`$DSH_HOME/housekeeper.json`) and the machine rules file plus backup (`$DSH_HOME/AGENTS.md`, `AGENTS.md.bak`) are user data and are left in place.
+
+## Upgrade
+
+Reinstalling is the reliable way to move to a newer GitHub commit; an unpinned Git dependency can otherwise keep an older resolution:
+
+```sh
+dsh plugin --profile web remove dsh-housekeeper
+dsh plugin --profile web add github:guo6x/dsh-housekeeper
+```
+
+Restart `dsh web` afterwards. Scan roots and machine rules are preserved; only the plugin files are replaced.
+
 ## First safe pass in 60 seconds
 
 **Nothing in this walkthrough deletes files or writes rules.**
 
-1. Open **Settings → Plugins → 环境管家**.
+1. Open **Account menu → Settings → Built-in plugins → 环境管家**.
 2. Inspect the detected toolchain and cache candidates; click a row to preview its contents.
 3. Do not select anything yet. You have verified the inventory and the candidate list without changing the machine.
 
@@ -48,7 +67,7 @@ The same reviewed flow is available to an agent: ask for `housekeeper_report`, r
 
 ## Security model
 
-- All routes accept loopback clients only (403 otherwise)
+- All routes require a loopback socket **and** the same Host / Origin / Sec-Fetch-Site fence DSH applies to `/api`: a loopback target plus a non-loopback (DNS-rebound) Host, a cross-site request, or an opaque Origin is refused with 403. A loopback `remoteAddress` alone is not treated as trust.
 - **Cleanup whitelist** — a path is deletable only when ALL hold:
   - under `<projects-root>\<repo>\ .tmp\`, or a direct child of `<cache-root>\`
   - normalized path stays inside the whitelist root (no `..`)
@@ -76,3 +95,7 @@ pnpm test              # build, safety regression suite, and release-package che
 ```
 
 MIT licensed. Issues and ideas welcome.
+
+## Local HTTP request contract
+
+The loopback panel routes validate Host, Origin and Sec-Fetch-Site before handling requests. Mutations additionally require `Content-Type: application/json` (415 otherwise), including non-browser local clients. These checks are not authentication against other programs running as you; do not proxy these routes to untrusted networks.
